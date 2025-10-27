@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//m/Meine Ablage/11_Code/Github_Clones_vscode/**)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
