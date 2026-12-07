@@ -137,13 +137,18 @@ jobs:
           arduino-cli core update-index --additional-urls "$LGT8FX_INDEX"
           arduino-cli core install "$LGT8FX_CORE" --additional-urls "$LGT8FX_INDEX"
 
-      - name: Install libModulove (pinned commit)
+      # libModulove compiles all its sources (arythmatik.cpp too) into every sketch's build, so the SyncLFO
+      # sketches need the A-RYTH-MATIK libraries installed as well, as in Adam's workflow (the linker drops them).
+      - name: Install libraries (pinned)
         run: |
           arduino-cli config init
+          arduino-cli lib install "Adafruit GFX Library@1.12.6" "Adafruit BusIO@1.17.4" "Adafruit SSD1306@2.5.17" "EncoderButton@1.0.7" "FastLED@3.10.5"
           LIBDIR="$(arduino-cli config get directories.user)/libraries"
           mkdir -p "$LIBDIR"
           git clone https://github.com/awonak/libModulove.git "$LIBDIR/libModulove"
           git -C "$LIBDIR/libModulove" checkout --detach "$LIBMODULOVE_COMMIT"
+          git clone https://github.com/wimleers/flexitimer2.git "$LIBDIR/FlexiTimer2"
+          git -C "$LIBDIR/FlexiTimer2" checkout --detach "$FLEXITIMER2_COMMIT"
 
       - name: Show toolchain
         run: |
