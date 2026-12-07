@@ -1,16 +1,49 @@
-name: Build and release
+name: Build and release firmware
+
+# Modulove fork of awonak/HagiwoModulove. Adapted from Adam Wonak's build_release.yml:
+# same sketches, same board variants, same output names, toolchain and libraries pinned.
+
 on:
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
-  # Workflow executes on symantic version tag
+  # Every push to a branch is built; the .hex files are attached to the run as artifacts
   push:
+    branches:
+      - '**'
+    # A pushed semantic version tag also creates a GitHub release with all .hex files
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+  # Pull requests are built too (no release)
+  pull_request:
+
+# Read-only by default; only the release job writes (it creates the release).
+permissions:
+  contents: read
+
+# A new push to a branch or pull request cancels its run still in progress.
+# Tag (release) runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  # Everything the build depends on is pinned, so a new upstream release cannot change a firmware
+  # unnoticed. To update one, change it here and check the build.
+  ARDUINO_CLI_VERSION: '1.6.0'
+  AVR_CORE: 'arduino:avr@1.8.8'
+  LGT8FX_CORE: 'lgt8fx:avr@2.0.7'
+  LGT8FX_INDEX: 'https://raw.githubusercontent.com/dbuezas/lgt8fx/master/package_lgt8fx_index.json'
+  # awonak/libModulove main as of 2025-03-02 (the last commit before the v0.13.0 release of this repo)
+  LIBMODULOVE_COMMIT: '706f9d5d477178405bd4dd5c73ca3b9becc7743b'
+  # wimleers/flexitimer2 is only available from git; its current head (2015)
+  FLEXITIMER2_COMMIT: '0a7f61ac4b81ec6b45220f830d783ccfc259dbf6'
 
 jobs:
   build_arythmatik:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         module: ["A-RYTH-MATIK"]
         firmware: ["BitGarden", "Euclidean", "Uncertainty", "TimeBandit"]
@@ -23,109 +56,135 @@ jobs:
 
     steps:
       - name: Clone repo
-        uses: actions/checkout@master
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Setup Arduino CLI
-        uses: arduino/setup-arduino-cli@v1.1.1
+        uses: arduino/setup-arduino-cli@v2.1.0
+        with:
+          version: ${{ env.ARDUINO_CLI_VERSION }}
 
       - name: Install Arduino platform and libraries
         run: |
           arduino-cli core update-index
-          arduino-cli core install arduino:avr
+          arduino-cli core install "$AVR_CORE"
           arduino-cli config init
-          arduino-cli config set library.enable_unsafe_install true
-          arduino-cli lib install --git-url https://github.com/awonak/libModulove.git
-          arduino-cli lib install --git-url https://github.com/wimleers/flexitimer2.git
-          arduino-cli lib install "Adafruit GFX Library"
-          arduino-cli lib install "Adafruit SSD1306"
-          arduino-cli lib install EncoderButton
-          arduino-cli lib install FastLED
+          arduino-cli lib install "Adafruit GFX Library@1.12.6" "Adafruit BusIO@1.17.4" "Adafruit SSD1306@2.5.17" "EncoderButton@1.0.7" "FastLED@3.10.5"
+          LIBDIR="$(arduino-cli config get directories.user)/libraries"
+          mkdir -p "$LIBDIR"
+          git clone https://github.com/awonak/libModulove.git "$LIBDIR/libModulove"
+          git -C "$LIBDIR/libModulove" checkout --detach "$LIBMODULOVE_COMMIT"
+          git clone https://github.com/wimleers/flexitimer2.git "$LIBDIR/FlexiTimer2"
+          git -C "$LIBDIR/FlexiTimer2" checkout --detach "$FLEXITIMER2_COMMIT"
+
+      - name: Show toolchain
+        run: |
+          arduino-cli version
+          arduino-cli core list
+          arduino-cli lib list
 
       - name: Compile sketch and rename output file for release
-        working-directory: ./${{ matrix.module}}
+        working-directory: ./${{ matrix.module }}
         run: |
-          arduino-cli compile -v -b ${{ matrix.board}} ${{ matrix.firmware}} -e --output-dir=./build/${{ matrix.boardpath }}
-          arduino-cli compile -v -b ${{ matrix.board}} --build-property "build.extra_flags=-DENCODER_REVERSED" ${{ matrix.firmware}} -e --output-dir=./build_reversed/${{ matrix.boardpath }}
+          arduino-cli compile -v -b ${{ matrix.board }} ${{ matrix.firmware }} -e --output-dir=./build/${{ matrix.boardpath }}
+          arduino-cli compile -v -b ${{ matrix.board }} --build-property "build.extra_flags=-DENCODER_REVERSED" ${{ matrix.firmware }} -e --output-dir=./build_reversed/${{ matrix.boardpath }}
           mkdir -p ./release
-          cp ./build/${{ matrix.boardpath }}/${{ matrix.firmware }}.ino.hex ./release/${{ matrix.module}}_${{ matrix.firmware }}.${{ matrix.boardpath }}.hex
-          cp ./build_reversed/${{ matrix.boardpath }}/${{ matrix.firmware }}.ino.hex ./release/${{ matrix.module}}_${{ matrix.firmware }}.${{ matrix.boardpath }}.reversed.hex
+          cp ./build/${{ matrix.boardpath }}/${{ matrix.firmware }}.ino.hex ./release/${{ matrix.module }}_${{ matrix.firmware }}.${{ matrix.boardpath }}.hex
+          cp ./build_reversed/${{ matrix.boardpath }}/${{ matrix.firmware }}.ino.hex ./release/${{ matrix.module }}_${{ matrix.firmware }}.${{ matrix.boardpath }}.reversed.hex
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-artifacts-${{ matrix.boardpath }}-${{ matrix.firmware }}
-          path: ./${{ matrix.module}}/release/*.hex
-
+          path: ./${{ matrix.module }}/release/*.hex
+          if-no-files-found: error
 
   build_synclfo:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
-        matrix:
-          module: ["SyncLFO"]
-          firmware: ["ADSR", "Baby4", "GenerativeSequencer", "MultiModeEnv", "Polyrhythm", "PerlinNoise", "TriggerDelay", "BurstGenerator"]
-          board: ["arduino:avr:nano", "arduino:avr:nano:cpu=atmega328old", "lgt8fx:avr:328"]
-          include:
-            - board: arduino:avr:nano
-              boardpath: nano
-            - board: arduino:avr:nano:cpu=atmega328old
-              boardpath: nanoOldBootloader
-            - board: lgt8fx:avr:328
-              boardpath: lgt8f328p
+      fail-fast: false
+      matrix:
+        module: ["SyncLFO"]
+        firmware: ["ADSR", "Baby4", "GenerativeSequencer", "MultiModeEnv", "Polyrhythm", "PerlinNoise", "TriggerDelay", "BurstGenerator"]
+        board: ["arduino:avr:nano", "arduino:avr:nano:cpu=atmega328old", "lgt8fx:avr:328"]
+        include:
+          - board: arduino:avr:nano
+            boardpath: nano
+          - board: arduino:avr:nano:cpu=atmega328old
+            boardpath: nanoOldBootloader
+          - board: lgt8fx:avr:328
+            boardpath: lgt8f328p
 
     steps:
-        - name: Clone repo
-          uses: actions/checkout@master
+      - name: Clone repo
+        uses: actions/checkout@v7
 
-        - name: Setup Arduino CLI
-          uses: arduino/setup-arduino-cli@v1.1.1
+      - name: Setup Arduino CLI
+        uses: arduino/setup-arduino-cli@v2.1.0
+        with:
+          version: ${{ env.ARDUINO_CLI_VERSION }}
 
-        - name: Install Arduino platform and libraries
-          run: |
-            arduino-cli core update-index
-            arduino-cli core install arduino:avr
-            arduino-cli core install lgt8fx:avr --additional-urls https://raw.githubusercontent.com/dbuezas/lgt8fx/master/package_lgt8fx_index.json
-            arduino-cli config init
-            arduino-cli config set library.enable_unsafe_install true
-            arduino-cli lib install --git-url https://github.com/awonak/libModulove.git
-            arduino-cli lib install --git-url https://github.com/wimleers/flexitimer2.git
-            arduino-cli lib install FastLED
-            arduino-cli lib install "Adafruit GFX Library"
-            arduino-cli lib install "Adafruit SSD1306"
-            arduino-cli lib install EncoderButton
+      - name: Install Arduino platform
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install "$AVR_CORE"
 
-        - name: Compile sketch and rename output file for release
-          working-directory: ./${{ matrix.module}}
-          run: |
-            arduino-cli compile -v -b ${{ matrix.board}} ${{ matrix.firmware}} -e --output-dir=./build/${{ matrix.boardpath }}
-            mkdir -p ./release && cp ./build/${{ matrix.boardpath }}/${{ matrix.firmware }}.ino.hex ./release/${{ matrix.module}}_${{ matrix.firmware }}.${{ matrix.boardpath }}.hex
+      - name: Install LGT8F328P platform
+        if: startsWith(matrix.board, 'lgt8fx:')
+        run: |
+          arduino-cli core update-index --additional-urls "$LGT8FX_INDEX"
+          arduino-cli core install "$LGT8FX_CORE" --additional-urls "$LGT8FX_INDEX"
 
-        - name: Upload release artifacts
-          uses: actions/upload-artifact@v4
-          with:
-            name: release-artifacts-${{ matrix.boardpath}}-${{ matrix.firmware }}
-            path: ./${{ matrix.module}}/release/*.hex
+      - name: Install libModulove (pinned commit)
+        run: |
+          arduino-cli config init
+          LIBDIR="$(arduino-cli config get directories.user)/libraries"
+          mkdir -p "$LIBDIR"
+          git clone https://github.com/awonak/libModulove.git "$LIBDIR/libModulove"
+          git -C "$LIBDIR/libModulove" checkout --detach "$LIBMODULOVE_COMMIT"
+
+      - name: Show toolchain
+        run: |
+          arduino-cli version
+          arduino-cli core list
+
+      - name: Compile sketch and rename output file for release
+        working-directory: ./${{ matrix.module }}
+        run: |
+          arduino-cli compile -v -b ${{ matrix.board }} ${{ matrix.firmware }} -e --output-dir=./build/${{ matrix.boardpath }}
+          mkdir -p ./release
+          cp ./build/${{ matrix.boardpath }}/${{ matrix.firmware }}.ino.hex ./release/${{ matrix.module }}_${{ matrix.firmware }}.${{ matrix.boardpath }}.hex
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-artifacts-${{ matrix.boardpath }}-${{ matrix.firmware }}
+          path: ./${{ matrix.module }}/release/*.hex
+          if-no-files-found: error
 
   release:
     needs: [build_arythmatik, build_synclfo]
-
+    # Only a pushed version tag creates a release; every other run ends after the builds
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: releases/
+          merge-multiple: true
 
       - name: Display structure of downloaded files
-        run: ls -R
+        run: ls -l releases/
 
       - name: Create Release and attach files
-        uses: softprops/action-gh-release@v1
-        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3.0.5
         with:
-          files: releases/**/*.hex
-
-  hugo_deploy:
-    needs: [release]
-    uses: ./.github/workflows/hugo.yml
+          files: releases/*.hex
+          fail_on_unmatched_files: true
+          generate_release_notes: true

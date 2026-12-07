@@ -21,8 +21,31 @@
 using namespace modulove;
 using namespace synclfo;
 
+// Time law for the ATTACK and RELEASE knobs, selected with -DMME_TIME_LAW=n at build time:
+//   0 = original. One table step per loop pass plus a delay of knob * 10 us (knob / 10 ms in SLOW).
+//       Speed depends on the length of a loop pass, which is mostly analogRead() time: fully CCW
+//       is a 16 ms jump (10 table steps per pass), one step up is 160 ms, then it is linear.
+//   1 = cubic, paced by the clock (default). The time for a complete rise or fall is
+//       T = Tmin + (Tmax - Tmin) * (k/1023)^3 with k the knob 0..1023:
+//       AR/ASR/LFO 3 ms .. 2.2 s, SLOW 30 ms .. 20.5 s. No jump at the CCW end, short times get
+//       room on the knob (AR: 5 ms at 10%, 37 ms at 25%, 0.28 s at 50%, 0.9 s at 75%), the maximum
+//       times are what the original had, and Nano and LGT8F328P behave the same.
+#ifndef MME_TIME_LAW
+#define MME_TIME_LAW 1
+#endif
+
+#if MME_TIME_LAW == 0 && defined(__LGT8FX8P__)
+// Law 0 on the LGT8F328P: pace each pass to the length it has on the Nano. A pass there is
+// dominated by the 6-7 analogRead() calls (about 112 us each at the 125 kHz ADC clock); the LGT8F328P
+// core runs its ADC at 2 MHz and the CPU at 32 MHz, so a pass takes about a sixth of the time and
+// every envelope came out several times faster at the fast end of the knobs.
+#define NANO_ADC_US 112UL    // one analogRead() on the Nano (13 ADC clocks at 125 kHz, plus call)
+#define NANO_OTHER_US 25UL   // the rest of one pass on the Nano (digital reads, table, PWM write)
+#endif
+
 // Declare SyncLFO hardware variable.
 SyncLFO hw;
+
 
 // Envelope curve wavetable
 const static word LOG[200] PROGMEM = {
@@ -51,6 +74,30 @@ enum Curve {
     CURVE_EXP,
 };
 
+// Read a knob scaled to the full 0..1023 the sketch expects. The LGT8F328P core subtracts a gain
+// correction (x - x/128) from its 12 bit result, so after the shift to 10 bit a fully clockwise
+// knob reads 1016, not 1023. Add it back there; on the Nano the value is returned as is.
+static inline int knob(AnalogInput &p) {
+    int k = p.Read();
+#if defined(__LGT8FX8P__)
+    k += k >> 7;
+    if (k > MAX_INPUT) k = MAX_INPUT;
+#endif
+    return k;
+}
+
+#if MME_TIME_LAW == 1
+// Time in ms for a complete rise (or fall) at knob value k.
+static uint32_t EnvTimeMs(int k, bool slow) {
+    uint32_t c = (uint32_t)k * (uint32_t)k * (uint32_t)k;  // 0 .. 1070599167
+    uint32_t span = slow ? 20470UL : 2197UL;
+    uint32_t tmin = slow ? 30UL : 3UL;
+    // span * c / 1023^3 in 32 bits: c >> 14 is at most 65343, and 1023^3 >> 14 is 65343.
+    return tmin + ((c >> 14) * span) / 65343UL;
+}
+unsigned long last_step_us = 0;  // time of the last table step (micros)
+#endif
+
 void setup() {
 #ifdef SYNCHRONIZER
     hw.config.Synchronizer = true;
@@ -64,6 +111,9 @@ void setup() {
 }
 
 void loop() {
+#if MME_TIME_LAW == 0 && defined(__LGT8FX8P__)
+    unsigned long loop_start = micros();
+#endif
     // Read cv inputs to determine state for this loop.
     hw.ProcessInputs();
 
@@ -81,7 +131,39 @@ void loop() {
         duty = 0;
         attack_end = 0;
         i = 0;
+#if MME_TIME_LAW == 1
+        last_step_us = micros();
+#endif
     }
+
+#if MME_TIME_LAW == 1
+    // Time since the last table step, in whole steps. A complete pass through the 199 steps takes
+    // the time from EnvTimeMs(), so one step takes that divided by 199.
+    unsigned long now_us = micros();
+    uint32_t t_ms = EnvTimeMs(knob(attack_end == 0 ? hw.p1 : hw.p2), mode == MODE_SLOW);
+    uint32_t step_us = (t_ms * 1000UL) / 199UL;
+    if (step_us < 1) step_us = 1;
+    uint32_t steps = (now_us - last_step_us) / step_us;
+    last_step_us += steps * step_us;
+    if (steps > 199) steps = 199;
+    // Hold the level in ASR mode while the gate is high (falling stage only).
+    bool hold = (attack_end == 1 && mode == MODE_ASR && gate_high);
+    if (hold) last_step_us = now_us;
+
+    if (attack_end == 0) {
+        i += steps;
+        if (i >= 199) {
+            i = 199;
+            attack_end = 1;
+        }
+    } else {
+        if (!hold) i = (i > (int)steps) ? i - (int)steps : 0;
+        // If looping mode, restart rising
+        if (mode == MODE_LFO && i == 0) {
+            attack_end = 0;
+        }
+    }
+#else
 
     // Update rising / falling state.
     // Rising envelope
@@ -106,6 +188,8 @@ void loop() {
         }
     }
 
+#endif
+
     // Set envelope cv output according to curve choice.
     switch (read_curve()) {
         case CURVE_LOG:
@@ -121,22 +205,37 @@ void loop() {
             break;
     }
 
+#if MME_TIME_LAW == 0
     // Attack / Release incremental delay time (use Millisecond delay for SLOW AR mode).
     time = (attack_end == 0)
-               ? hw.p1.Read()   // Attack knob
-               : hw.p2.Read();  // Release knob
+               ? knob(hw.p1)   // Attack knob
+               : knob(hw.p2);  // Release knob
 
     // Short sleep duration before advancing to the next step in the curve table.
+#if defined(__LGT8FX8P__)
+    // Hold the pass to the length it has on the Nano: its ADC reads (4 in ProcessInputs, 1 in
+    // read_mode, 1 or 2 in read_curve) plus the same delay as below.
+    unsigned long pass_us = 6UL * NANO_ADC_US + NANO_OTHER_US + ((hw.p4.Read() > 341) ? NANO_ADC_US : 0UL);
+    pass_us += (mode == MODE_SLOW) ? (unsigned long)(time / 10) * 1000UL : (unsigned long)time * 10UL;
+    while (micros() - loop_start < pass_us) {
+    }
+#else
     (mode == MODE_SLOW)
         ? delay(time / 10)               // Slower milliscond delay for SLOW mode.
         : delayMicroseconds(time * 10);  // Faster microsecond delay by default.
+#endif
+#endif
 
     // Write CV Output (scaled down to PWM range of 0 to 255)
     hw.output.Update(map(duty, 0, 1000, 0, 255));
 }
 
 Mode read_mode() {
+#if MME_TIME_LAW == 1
+    switch (knob(hw.p3) >> 8) {  // the value ProcessInputs() just read, scaled to 0..1023
+#else
     switch (analogRead(P3) >> 8) {
+#endif
         case 0:
             return MODE_AR;
         case 1:
@@ -149,9 +248,16 @@ Mode read_mode() {
 }
 
 Curve read_curve() {
+#if MME_TIME_LAW == 1
+    int c = knob(hw.p4);
+    if (c <= 341) {
+        return CURVE_LOG;
+    } else if (c <= 682) {
+#else
     if (analogRead(P4) <= 341) {
         return CURVE_LOG;
     } else if (analogRead(P4) <= 682) {
+#endif
         return CURVE_LINEAR;
     } else {
         return CURVE_EXP;
