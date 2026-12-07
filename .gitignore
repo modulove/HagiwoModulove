@@ -9,3 +9,6 @@
 
 # Temporary lock file while building
 /pages/.hugo_build.lock
+
+# Local Claude Code settings (machine-specific)
+.claude/settings.local.json
