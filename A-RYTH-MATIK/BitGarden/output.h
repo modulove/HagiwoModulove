@@ -86,7 +86,9 @@ class ProbablisticOutput {
     inline void DecProb() { SetProb(float(constrain(--prob_, 0, MaxRandRange)) / float(MaxRandRange)); }
     inline void SetProb(float probability) {
         fprob_ = probability;
-        prob_ = constrain(int(float(MaxRandRange) * probability), 0, MaxRandRange);
+        // Round, not truncate: 0.53f * 100 is 52.99999 in float, so 53 % and 59 % used to become
+        // 52 % and 58 % (turning a chance up stuck at 52 and 58; turning it down skipped 53 and 59).
+        prob_ = constrain(int(float(MaxRandRange) * probability + 0.5f), 0, MaxRandRange);
     }
 
     inline void SetStep(int step, bool hit) {
