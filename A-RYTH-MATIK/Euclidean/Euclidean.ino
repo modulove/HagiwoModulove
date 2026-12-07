@@ -118,15 +118,9 @@ void setup() {
     hw.config.ReverseEncoder = true;
 #endif
 
-    // Dsiable echo clock when using Interrupt for CLK input.
-    hw.config.DisableEchoClock = true;
-
-    // Thanks to Sitka Instruments for the tip and docs from https://dronebotworkshop.com/interrupts/
-    // Enable PCIE0 Bit0 = 1 (Port B)
-    PCICR |= B00000001;
-    // Enable PCINT5 & PCINT3 (Pin 13 & Pin 11)
-    PCMSK0 |= B00101000;
-    // ISR (PCINT0_vect) - ISR for Port B (D8 - D13)
+    // CLK & RST Pin Change Handlers.
+    hw.AttachClockHandler(HandleClock);
+    hw.AttachResetHandler(HandleReset);
 
     // Set up encoder parameters
     hw.eb.setEncoderHandler(HandleRotate);
@@ -237,12 +231,14 @@ void HandleDoubleClick(EncoderButton &eb) {
 }
 
 // Pin Change Interrupt on Port B (D13 CLK).
-ISR(PCINT0_vect) {
+void HandleReset() {
     // Reset all patterns to the first pattern step on RST input.
     if (hw.rst.Read() == HIGH) {
         Reset();
     }
+}
 
+void HandleClock() {
     // Ignore CLK handler if using internal clock.
     if (state.internal_clock) return;
 
@@ -483,16 +479,16 @@ void DisplayParam() {
     hw.display.setCursor(26, 18);
     if (selected_param == PARAM_STEPS) {
         hw.display.print(F("Steps: "));
-        hw.display.print(patterns[state.selected_out].steps);
+        hw.display.print(patterns[state.selected_out].steps());
     } else if (selected_param == PARAM_HITS) {
         hw.display.print(F("Hits: "));
-        hw.display.print(patterns[state.selected_out].hits);
+        hw.display.print(patterns[state.selected_out].hits());
     } else if (selected_param == PARAM_OFFSET) {
         hw.display.print(F("Offset: "));
-        hw.display.print(patterns[state.selected_out].offset);
+        hw.display.print(patterns[state.selected_out].offset());
     } else if (selected_param == PARAM_PADDING) {
         hw.display.print(F("Padding: "));
-        hw.display.print(patterns[state.selected_out].padding);
+        hw.display.print(patterns[state.selected_out].padding());
     }
 }
 
@@ -555,9 +551,9 @@ void DisplayPattern() {
     byte top = 30;
     byte left = start;
 
-    byte steps = patterns[state.selected_out].steps;
-    byte offset = patterns[state.selected_out].offset;
-    byte padding = patterns[state.selected_out].padding;
+    byte steps = patterns[state.selected_out].steps();
+    byte offset = patterns[state.selected_out].offset();
+    byte padding = patterns[state.selected_out].padding();
 
     for (int i = 0; i < steps + padding; i++) {
         // Draw box, fill current step.
@@ -575,7 +571,7 @@ void DisplayPattern() {
         }
 
         // Draw right arrow on current played step.
-        if (ui_trigger_active && i == patterns[state.selected_out].current_step) {
+        if (ui_trigger_active && i == patterns[state.selected_out].current_step()) {
             hw.display.drawChar(left + 1, top, RIGHT_TRIANGLE, 1, 0, 1);
         }
 

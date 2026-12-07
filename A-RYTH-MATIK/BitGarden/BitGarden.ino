@@ -87,12 +87,13 @@ enum ProbabilityParameter {
 ProbabilityParameter prob_param = PROB_OUTPUT;
 
 // Script helper variables.
-uint8_t step_count;   // Count of trigger steps since reset
-SeedPacket packet;    // SeedPacket contains the buffer of previous seeds
-uint8_t seed_index;   // Indicated the seed digit to edit on Seed page.
-uint16_t temp_seed;   // Temporary seed for editing the current seed.
-Mode mode = TRIGGER;  // Current state for ouput behavior.
-byte selected_out;    // Selected output for changing probability.
+volatile uint8_t step_count;  // Count of trigger steps since reset
+SeedPacket packet;            // SeedPacket contains the buffer of previous seeds
+uint8_t seed_index;           // Indicated the seed digit to edit on Seed page.
+uint16_t temp_seed;           // Temporary seed for editing the current seed.
+Mode mode = TRIGGER;          // Current state for ouput behavior.
+byte selected_out;            // Selected output for changing probability.
+volatile bool needs_reset = false;
 
 // Script state & storage variables.
 // Expected version string for this firmware.
@@ -114,7 +115,7 @@ State state;
 // State variables for tracking OLED and editable parameter changes.
 bool page_select = false;
 bool state_changed = false;
-bool update_display = true;
+volatile bool update_display = true;
 
 void setup() {
 // Only enable Serial monitoring if DEBUG is defined.
@@ -130,11 +131,6 @@ void setup() {
 #ifdef ENCODER_REVERSED
     hw.config.ReverseEncoder = true;
 #endif
-
-    hw.eb.setClickHandler(HandleShortPress);
-    hw.eb.setLongPressHandler(HandleLongPress);
-    hw.eb.setEncoderHandler(HandleRotate);
-
     // Initialize the A-RYTH-MATIK peripherials.
     hw.Init();
 
@@ -145,38 +141,28 @@ void setup() {
     packet.SetSeed(state.seed);
 
     // Initialize the outputs & probabilities from InitState.
-    for (int i; i < OUTPUT_COUNT; i++) {
+    for (int i = 0; i < OUTPUT_COUNT; i++) {
         outputs[i].Init(hw.outputs[i], float(state.probability[i]) / 100.0f);
     }
+
+    GeneratePatterns();
+
+    hw.eb.setClickHandler(HandleShortPress);
+    hw.eb.setLongPressHandler(HandleLongPress);
+    hw.eb.setEncoderHandler(HandleRotate);
+    hw.eb.setEncoderPressedHandler(HandlePressedRotation);
+
+    hw.AttachClockHandler(HandleClockPinChange);
+    hw.AttachResetHandler(HandleResetPinChange);
 }
 
 void loop() {
     // Read inputs to determine state.
     hw.ProcessInputs();
 
-    // When RST goes high, reseed and reset.
-    if (hw.rst.State() == DigitalInput::STATE_RISING) {
+    if (needs_reset) {
+        needs_reset = false;
         Reset();
-    }
-
-    // Input clock has gone high, call each output's On() for a chance to
-    // trigger that output.
-    if (hw.clk.State() == DigitalInput::STATE_RISING) {
-        // When step count wraps, reset step count and reseed.
-        step_count = ++step_count % state.step_length;
-        if (step_count == 0) packet.Reseed();
-
-        for (int i = 0; i < OUTPUT_COUNT; i++) {
-            outputs[i].On();
-        }
-        update_display = true;
-    }
-
-    // Input clock has gone low, turn off Outputs.
-    if (hw.clk.State() == DigitalInput::STATE_FALLING) {
-        for (int i = 0; i < OUTPUT_COUNT; i++) {
-            outputs[i].Off();
-        }
     }
 
     // Render any new UI changes to the OLED display.
@@ -234,8 +220,48 @@ void SaveChanges() {
 // Reset the pattern sequence and reseed the psudo random deterministic pattern.
 void Reset() {
     packet.NewRandomSeed();
+    GeneratePatterns();
     step_count = 0;
     update_display = true;
+}
+
+// Generate probabilistic patterns for all outputs for all steps deterministically.
+void GeneratePatterns() {
+    packet.Reseed();
+    for (int step = 0; step < MAX_LENGTH; step++) {
+        for (int i = 0; i < OUTPUT_COUNT; i++) {
+            bool hit = random(0, ProbablisticOutput::MaxRandRange) <= outputs[i].GetProbInt();
+            outputs[i].SetStep(step, hit);
+        }
+    }
+}
+
+void HandleClockPinChange() {
+    // Input clock has gone high, call each output's On() for a chance to
+    // trigger that output.
+    if (hw.clk.Read() == HIGH) {
+        // When step count wraps, reset step count.
+        step_count = ++step_count % state.step_length;
+
+        for (int i = 0; i < OUTPUT_COUNT; i++) {
+            outputs[i].On(step_count);
+        }
+        update_display = true;
+    }
+
+    // Input clock has gone low, turn off Outputs.
+    if (hw.clk.Read() == LOW) {
+        for (int i = 0; i < OUTPUT_COUNT; i++) {
+            outputs[i].Off();
+        }
+    }
+}
+
+void HandleResetPinChange() {
+    // When RST goes high, reseed and reset.
+    if (hw.rst.Read() == HIGH) {
+        needs_reset = true;
+    }
 }
 
 // Short press handler.
@@ -294,6 +320,25 @@ void HandleLongPress(EncoderButton &eb) {
     update_display = true;
 }
 
+void HandlePressedRotation(EncoderButton &eb) {
+    if (selected_page == PAGE_MAIN) {
+        ChangeSelectedOutput(hw.EncoderDirection());
+    }
+}
+
+void ChangeSelectedOutput(Direction dir) {
+    switch (dir) {
+        case DIRECTION_DECREMENT:
+            if (selected_out > 0) --selected_out;
+            update_display = true;
+            break;
+        case DIRECTION_INCREMENT:
+            if (selected_out < OUTPUT_COUNT - 1) ++selected_out;
+            update_display = true;
+            break;
+    }
+}
+
 void HandleRotate(EncoderButton &eb) {
     // Read encoder for a change in direction and update the selected page or
     // parameter.
@@ -308,8 +353,7 @@ void UpdatePage(Direction dir) {
     if (dir == DIRECTION_INCREMENT && selected_page < PAGE_LAST - 1) {
         selected_page = static_cast<MenuPage>((selected_page + 1) % PAGE_LAST);
         update_display = true;
-    }
-    else if (dir == DIRECTION_DECREMENT && selected_page > PAGE_MAIN) {
+    } else if (dir == DIRECTION_DECREMENT && selected_page > PAGE_MAIN) {
         selected_page = static_cast<MenuPage>((selected_page - 1) % PAGE_LAST);
         update_display = true;
     }
@@ -331,8 +375,11 @@ void UpdateParameter(Direction dir) {
 
 // Select seed from the previous seeds in the packet or add new random seed to packet.
 void UpdateSeed(Direction dir) {
-    if (dir == DIRECTION_INCREMENT) packet.NextSeed();
-    else if (dir == DIRECTION_DECREMENT) packet.PrevSeed();
+    if (dir == DIRECTION_INCREMENT)
+        packet.NextSeed();
+    else if (dir == DIRECTION_DECREMENT)
+        packet.PrevSeed();
+    GeneratePatterns();
     update_display = true;
     state_changed = true;
 }
@@ -377,6 +424,7 @@ void UpdateOutput(Direction dir) {
 void UpdatePercentage(Direction dir) {
     if (dir == DIRECTION_INCREMENT) outputs[selected_out].IncProb();
     if (dir == DIRECTION_DECREMENT) outputs[selected_out].DecProb();
+    GeneratePatterns();
     update_display = true;
     state_changed = true;
 }
@@ -399,6 +447,7 @@ void EditSeed(Direction dir) {
         temp_seed -= change;
 
     packet.UpdateSeed(temp_seed);
+    GeneratePatterns();
     state_changed = true;
     update_display = true;
 }
@@ -449,8 +498,38 @@ void PageTitle(String title) {
     hw.display.drawFastHLine(0, 10, SCREEN_WIDTH, WHITE);
 }
 
+void DisplayChannels() {
+    hw.display.setCursor(7, 16);
+    hw.display.println(selected_out + 1);
+
+    const byte start_y = 26;
+    const byte boxSize = 4;
+    const byte margin = 2;
+    const byte wrap = 3;
+    byte top = start_y;
+    byte left = 4;
+
+    for (int i = 1; i <= OUTPUT_COUNT; i++) {
+        // Draw box, fill current step.
+        (i == selected_out + 1)
+            ? hw.display.fillRect(left, top, boxSize, boxSize, 1)
+            : hw.display.drawRect(left, top, boxSize, boxSize, 1);
+
+        // Advance the draw cursors.
+        top += boxSize + margin + 1;
+
+        // Wrap the box draw cursor if we hit wrap count.
+        if (i % wrap == 0) {
+            top = start_y;
+            left += boxSize + margin + 1;
+        }
+    }
+}
+
 void DisplayMainPage() {
-    PageTitle("BIT GARDEN");
+    PageTitle(F("BIT GARDEN"));
+    DisplayChannels();
+
     // Draw boxes for pattern length.
     int start = 26;
     int top = 16;
@@ -468,10 +547,22 @@ void DisplayMainPage() {
             _top += 6;
         else if (state.step_length <= 24)
             _top += 4;
-        // Draw box, fill current step.
-        (i == step_count + 1)
-            ? hw.display.fillRect(left, _top, boxSize, boxSize, 1)
-            : hw.display.drawRect(left, _top, boxSize, boxSize, 1);
+        // Draw box, fill if hit.
+        bool is_hit = outputs[selected_out].GetStep(i - 1);
+        if (is_hit) {
+            hw.display.fillRect(left, _top, boxSize, boxSize, 1);
+        } else {
+            hw.display.drawRect(left, _top, boxSize, boxSize, 1);
+        }
+
+        // Draw play head indicator
+        if (i == step_count + 1) {
+            if (is_hit) {
+                hw.display.drawChar(left + 1, _top, RIGHT_TRIANGLE, 0, 1, 1);
+            } else {
+                hw.display.drawChar(left + 1, _top, RIGHT_TRIANGLE, 1, 0, 1);
+            }
+        }
 
         // Advance the draw cursors.
         left += boxSize + padding + 1;
@@ -509,7 +600,7 @@ void DisplayMainPage() {
 }
 
 void DisplaySeedPage() {
-    PageTitle("EDIT SEED");
+    PageTitle(F("EDIT SEED"));
     // Draw seed
     int xoffset;
     if (temp_seed >= 0x1000)
@@ -533,7 +624,7 @@ void DisplaySeedPage() {
 }
 
 void DisplayOutputModePage() {
-    PageTitle("OUTPUT MODE");
+    PageTitle(F("OUTPUT MODE"));
     // Draw output modes
     (state.mode == TRIGGER)
         ? hw.display.fillRect(12, 20, 8, 8, 1)
@@ -566,7 +657,7 @@ void DisplayOutputModePage() {
 }
 
 void DisplayProbabilityPage() {
-    PageTitle("PROBABILITY");
+    PageTitle(F("PROBABILITY"));
     // Draw boxes for pattern length.
     int top = 16;
     int left = 16;
