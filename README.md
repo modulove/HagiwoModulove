@@ -20,13 +20,15 @@ Modulove
 
 This is the Modulove fork of [awonak/HagiwoModulove](https://github.com/awonak/HagiwoModulove), based on its release v0.13.0. Only `SyncLFO/ADSR`, `SyncLFO/MultiModeEnv` and the build workflow differ from it. All other sketches build byte for byte like Adam's v0.13.0 release files.
 
-**Why.** On the ADSR / MME module the envelope times were hard to dial in, on the Arduino Nano and worse on the LGT8F328P:
+**Why.** On the AWSM ENV module (Modulove's envelope module with the A.D.S.R and M.M.E panels) the envelope times were hard to dial in, on the Arduino Nano and worse on the LGT8F328P:
 
 * **ADSR** mapped the knob linearly to 1..5000 ms, so 5 to 100 ms (the useful range for plucks and percussion) sat in the first 2% of the knob travel. **Now:** a cubic law, `t = 1 + 4999 * (k/1023)^3` (5 ms at 10%, 80 ms at 25%, 0.6 s at 50%, 2.1 s at 75%, 5 s at 100%). The old law is still there: build with `-DENV_TIME_LAW=0` (`1` is an exponential 2 ms to 5 s law).
 * **MultiModeEnv** has no clock of its own: one table step per loop pass plus a delay, so its speed was set by how long a pass takes, mostly `analogRead()`. Fully CCW was a 16 ms jump, one step up already 160 ms, and the LGT8F328P (ADC 2 MHz, CPU 32 MHz, a pass about six times shorter) was far faster than the Nano at the fast end. **Now:** the time of a complete rise or fall comes from a cubic law and is paced by the clock, so the Nano and the LGT8F328P behave the same: 3 ms to 2.2 s (SLOW: 30 ms to 20.5 s), the maximum times, modes and curves as before. The old law is still there: build with `-DMME_TIME_LAW=0` (on the LGT8F328P it is paced to the Nano's pass length).
 * **LGT8F328P knob range.** The lgt8fx core subtracts a gain correction, so a fully clockwise knob read 1016 instead of 1023 (a sustain of 253, a little less than the Nano's 255). Both sketches read their knobs through a small `knob()` helper that adds it back, in the sketch, so libModulove is untouched and stays pinned.
 
 **Build.** `.github/workflows/build_release.yml` builds every sketch for `arduino:avr:nano`, `arduino:avr:nano:cpu=atmega328old` and `lgt8fx:avr:328` (A-RYTH-MATIK: the two Nano variants plus `.reversed`, as upstream) with arduino:avr 1.8.8, lgt8fx:avr 2.0.7 and libModulove at commit `706f9d5d477178405bd4dd5c73ca3b9becc7743b`. A push or pull request builds and uploads the `.hex` files as artifacts; a pushed tag `vX.Y.Z` creates a release with all of them. Release assets are named `<Module>_<Name>.<variant>.hex`, as in Adam's releases.
+
+**Releases.** v0.13.1 (2026-12-07): Adam's v0.13.0 with the ADSR and MultiModeEnv fixes above, tested on the module with a Nano and with an LGT8F328P. [modulove.github.io](https://modulove.github.io) offers the files of the latest release.
 
 ## Firmware Development
 
