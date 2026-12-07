@@ -28,7 +28,9 @@ concurrency:
 
 env:
   # Everything the build depends on is pinned, so a new upstream release cannot change a firmware
-  # unnoticed. To update one, change it here and check the build.
+  # unnoticed. To update one, change it here and check the build. The libraries are installed with
+  # --no-deps and every dependency is listed with its version (without it, Adafruit SSD1306 pulls the
+  # newest Adafruit GFX Library over the pinned one).
   ARDUINO_CLI_VERSION: '1.6.0'
   AVR_CORE: 'arduino:avr@1.8.8'
   LGT8FX_CORE: 'lgt8fx:avr@2.0.7'
@@ -70,7 +72,7 @@ jobs:
           arduino-cli core update-index
           arduino-cli core install "$AVR_CORE"
           arduino-cli config init
-          arduino-cli lib install "Adafruit GFX Library@1.12.6" "Adafruit BusIO@1.17.4" "Adafruit SSD1306@2.5.17" "EncoderButton@1.0.7" "FastLED@3.10.5"
+          arduino-cli lib install --no-deps "Adafruit GFX Library@1.12.6" "Adafruit BusIO@1.17.4" "Adafruit SSD1306@2.5.17" "EncoderButton@1.0.7" "Encoder@1.4.4" "Bounce2@2.71.0" "FastLED@3.10.5"
           LIBDIR="$(arduino-cli config get directories.user)/libraries"
           mkdir -p "$LIBDIR"
           git clone https://github.com/awonak/libModulove.git "$LIBDIR/libModulove"
@@ -142,7 +144,7 @@ jobs:
       - name: Install libraries (pinned)
         run: |
           arduino-cli config init
-          arduino-cli lib install "Adafruit GFX Library@1.12.6" "Adafruit BusIO@1.17.4" "Adafruit SSD1306@2.5.17" "EncoderButton@1.0.7" "FastLED@3.10.5"
+          arduino-cli lib install --no-deps "Adafruit GFX Library@1.12.6" "Adafruit BusIO@1.17.4" "Adafruit SSD1306@2.5.17" "EncoderButton@1.0.7" "Encoder@1.4.4" "Bounce2@2.71.0" "FastLED@3.10.5"
           LIBDIR="$(arduino-cli config get directories.user)/libraries"
           mkdir -p "$LIBDIR"
           git clone https://github.com/awonak/libModulove.git "$LIBDIR/libModulove"
